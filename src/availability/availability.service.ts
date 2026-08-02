@@ -12,6 +12,8 @@ import {
   isFree,
   rankResources,
 } from './ranking';
+import { AvailabilityCache } from './availability.cache';
+import { MetricsService } from '../metrics/metrics.service';
 
 export interface AvailabilityRequest {
   dealershipId: string;
@@ -43,6 +45,8 @@ export class AvailabilityService {
     private readonly prisma: PrismaService,
     private readonly resources: ResourcesService,
     private readonly catalog: CatalogService,
+    private readonly cache: AvailabilityCache,
+    private readonly metrics: MetricsService,
   ) {}
 
   /**
@@ -75,6 +79,21 @@ export class AvailabilityService {
       );
     }
 
+    const startedAt = process.hrtime.bigint();
+    const cached = await this.cache.get(dealership.id, serviceType.id, window);
+    if (cached) {
+      this.observeSearch(startedAt, 'hit');
+      return {
+        dealership,
+        serviceType,
+        window,
+        // Dates survive the JSON round-trip as strings; candidates carry only
+        // ids, names and a score, so nothing needs rehydrating.
+        candidates: cached.candidates,
+        unavailableReason: cached.unavailableReason,
+      };
+    }
+
     const [technicians, bays, bookings] = await Promise.all([
       this.resources.findQualifiedTechnicians(dealership.id, serviceType.requiredSkill),
       this.resources.findActiveBays(dealership.id),
@@ -82,10 +101,10 @@ export class AvailabilityService {
     ]);
 
     if (technicians.length === 0) {
-      return this.empty(dealership, serviceType, window, ReasonCode.NO_TECHNICIAN_AVAILABLE);
+      return this.empty(dealership, serviceType, window, ReasonCode.NO_TECHNICIAN_AVAILABLE, startedAt);
     }
     if (bays.length === 0) {
-      return this.empty(dealership, serviceType, window, ReasonCode.NO_BAY_AVAILABLE);
+      return this.empty(dealership, serviceType, window, ReasonCode.NO_BAY_AVAILABLE, startedAt);
     }
 
     const byTechnician = groupBy(bookings, (b) => b.technicianId);
@@ -95,10 +114,10 @@ export class AvailabilityService {
     const freeBays = bays.filter((b) => isFree(byBay.get(b.id) ?? [], window));
 
     if (freeTechnicians.length === 0) {
-      return this.empty(dealership, serviceType, window, ReasonCode.NO_TECHNICIAN_AVAILABLE);
+      return this.empty(dealership, serviceType, window, ReasonCode.NO_TECHNICIAN_AVAILABLE, startedAt);
     }
     if (freeBays.length === 0) {
-      return this.empty(dealership, serviceType, window, ReasonCode.NO_BAY_AVAILABLE);
+      return this.empty(dealership, serviceType, window, ReasonCode.NO_BAY_AVAILABLE, startedAt);
     }
 
     const rankedTechnicians = rankResources(
@@ -115,7 +134,18 @@ export class AvailabilityService {
         `${candidates.length} candidate pair(s)`,
     );
 
+    await this.cache.set(dealership.id, serviceType.id, window, {
+      candidates,
+      unavailableReason: null,
+    });
+    this.observeSearch(startedAt, 'miss');
+
     return { dealership, serviceType, window, candidates, unavailableReason: null };
+  }
+
+  private observeSearch(startedAt: bigint, cache: 'hit' | 'miss'): void {
+    const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
+    this.metrics.availabilityDuration.observe({ cache }, seconds);
   }
 
   private async loadBookingsAround(
@@ -138,7 +168,16 @@ export class AvailabilityService {
     serviceType: ServiceType,
     window: TimeWindow,
     reason: ReasonCode,
+    startedAt: bigint,
   ): AvailabilityResult {
+    // "Nobody is free" is cached too — it is the answer a full shop returns to
+    // every client refreshing the same slot, and it expires on the next booking
+    // or cancellation like any other entry.
+    void this.cache.set(dealership.id, serviceType.id, window, {
+      candidates: [],
+      unavailableReason: reason,
+    });
+    this.observeSearch(startedAt, 'miss');
     return { dealership, serviceType, window, candidates: [], unavailableReason: reason };
   }
 }

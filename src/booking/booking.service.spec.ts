@@ -2,6 +2,8 @@ import { BookingService } from './booking.service';
 import { PrismaService, BAY_OVERLAP_CONSTRAINT, EXCLUSION_VIOLATION } from '../db/prisma.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { LockService } from './locks';
+import { AvailabilityCache } from '../availability/availability.cache';
+import { MetricsService } from '../metrics/metrics.service';
 import { ReasonCode } from '../common/errors';
 
 const WINDOW = {
@@ -101,8 +103,15 @@ function setup(options: {
     }),
   } as unknown as LockService;
 
+  const cache = {
+    get: jest.fn().mockResolvedValue(null),
+    set: jest.fn().mockResolvedValue(undefined),
+    invalidate: jest.fn().mockResolvedValue(undefined),
+  } as unknown as AvailabilityCache;
+
   return {
-    service: new BookingService(prisma, availability, locks),
+    service: new BookingService(prisma, availability, locks, cache, new MetricsService()),
+    cache: cache as unknown as { invalidate: jest.Mock },
     prisma: prisma as unknown as {
       $transaction: jest.Mock;
       appointment: { findFirst: jest.Mock; findUnique: jest.Mock; update: jest.Mock };
@@ -132,6 +141,14 @@ describe('BookingService.book', () => {
       startAt: WINDOW.start,
       endAt: WINDOW.end,
     });
+  });
+
+  it('invalidates the availability cache so the slot stops being advertised', async () => {
+    const { service, cache } = setup();
+
+    await service.book(REQUEST);
+
+    expect(cache.invalidate).toHaveBeenCalledWith('d_1');
   });
 
   it('never writes the `during` range itself — the database generates it', async () => {
