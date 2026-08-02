@@ -6,14 +6,18 @@ import { PrismaModule } from './db/prisma.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { ResourcesModule } from './resources/resources.module';
 import { AvailabilityModule } from './availability/availability.module';
+import { BookingModule } from './booking/booking.module';
+import { RedisModule } from './redis/redis.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
     PrismaModule,
+    RedisModule,
     CatalogModule,
     ResourcesModule,
     AvailabilityModule,
+    BookingModule,
     HealthModule,
   ],
 })
