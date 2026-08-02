@@ -1,0 +1,130 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [btree_gist]
+}
+
+enum AppointmentStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+model Customer {
+  id           String        @id
+  name         String
+  email        String        @unique
+  phone        String?
+  createdAt    DateTime      @default(now()) @map("created_at")
+  vehicles     Vehicle[]
+  appointments Appointment[]
+
+  @@map("customer")
+}
+
+model Vehicle {
+  id           String        @id
+  customerId   String        @map("customer_id")
+  vin          String        @unique
+  make         String
+  model        String
+  year         Int
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([customerId])
+  @@map("vehicle")
+}
+
+model Dealership {
+  id       String @id
+  name     String
+  /// IANA zone, e.g. "America/Chicago". Opening hours are interpreted in this zone.
+  timezone String
+  /// Local wall-clock opening hour, "HH:mm".
+  openTime String @map("open_time")
+  /// Local wall-clock closing hour, "HH:mm". A booking must finish at or before this.
+  closeTime String @map("close_time")
+
+  technicians  Technician[]
+  bays         ServiceBay[]
+  serviceTypes ServiceType[]
+  appointments Appointment[]
+
+  @@map("dealership")
+}
+
+model ServiceType {
+  id              String     @id
+  dealershipId    String     @map("dealership_id")
+  name            String
+  durationMinutes Int        @map("duration_minutes")
+  /// Skill a technician must hold to perform this service.
+  requiredSkill   String     @map("required_skill")
+  dealership      Dealership @relation(fields: [dealershipId], references: [id], onDelete: Cascade)
+
+  appointments Appointment[]
+
+  @@index([dealershipId])
+  @@map("service_type")
+}
+
+model Technician {
+  id           String        @id
+  dealershipId String        @map("dealership_id")
+  name         String
+  skills       String[]
+  active       Boolean       @default(true)
+  dealership   Dealership    @relation(fields: [dealershipId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([dealershipId])
+  @@map("technician")
+}
+
+model ServiceBay {
+  id           String        @id
+  dealershipId String        @map("dealership_id")
+  name         String
+  active       Boolean       @default(true)
+  dealership   Dealership    @relation(fields: [dealershipId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([dealershipId])
+  @@map("service_bay")
+}
+
+model Appointment {
+  id            String            @id
+  customerId    String            @map("customer_id")
+  vehicleId     String            @map("vehicle_id")
+  dealershipId  String            @map("dealership_id")
+  serviceTypeId String            @map("service_type_id")
+  technicianId  String            @map("technician_id")
+  bayId         String            @map("bay_id")
+  startAt       DateTime          @map("start_at") @db.Timestamptz(6)
+  endAt         DateTime          @map("end_at") @db.Timestamptz(6)
+  /// Generated column: tstzrange(start_at, end_at, '[)').
+  /// Written by PostgreSQL, never by the application — it is the column the
+  /// no_bay_overlap / no_tech_overlap EXCLUDE constraints are built on.
+  during        Unsupported("tstzrange")?
+  status        AppointmentStatus @default(CONFIRMED)
+  /// Optional client-supplied Idempotency-Key; unique among live requests.
+  idempotencyKey String?          @map("idempotency_key")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  cancelledAt   DateTime?         @map("cancelled_at")
+
+  customer    Customer    @relation(fields: [customerId], references: [id])
+  vehicle     Vehicle     @relation(fields: [vehicleId], references: [id])
+  dealership  Dealership  @relation(fields: [dealershipId], references: [id])
+  serviceType ServiceType @relation(fields: [serviceTypeId], references: [id])
+  technician  Technician  @relation(fields: [technicianId], references: [id])
+  bay         ServiceBay  @relation(fields: [bayId], references: [id])
+
+  @@index([dealershipId, startAt])
+  @@map("appointment")
+}
