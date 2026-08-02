@@ -5,6 +5,7 @@ import { HealthModule } from './health/health.module';
 import { PrismaModule } from './db/prisma.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { ResourcesModule } from './resources/resources.module';
+import { AvailabilityModule } from './availability/availability.module';
 
 @Module({
   imports: [
@@ -12,6 +13,7 @@ import { ResourcesModule } from './resources/resources.module';
     PrismaModule,
     CatalogModule,
     ResourcesModule,
+    AvailabilityModule,
     HealthModule,
   ],
 })
