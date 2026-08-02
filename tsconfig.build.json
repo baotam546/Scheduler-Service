@@ -1,4 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+  // `scripts` is excluded so the compiler's inferred rootDir stays `src` and the
+  // entrypoint lands at dist/main.js. Seed is run through ts-node, not compiled.
+  "exclude": ["node_modules", "test", "scripts", "dist", "**/*spec.ts"]
 }
