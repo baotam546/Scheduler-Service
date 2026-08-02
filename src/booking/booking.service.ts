@@ -7,6 +7,9 @@ import { CandidatePair } from '../availability/ranking';
 import { TimeWindow } from '../availability/window';
 import { ConflictError, NotFoundError, ReasonCode, UnprocessableError } from '../common/errors';
 import { LockService, bayLockKey, techLockKey } from './locks';
+import { AvailabilityCache } from '../availability/availability.cache';
+import { MetricsService } from '../metrics/metrics.service';
+import { AppException } from '../common/errors';
 
 export interface BookingRequest {
   customerId: string;
@@ -49,6 +52,8 @@ export class BookingService {
     private readonly prisma: PrismaService,
     private readonly availability: AvailabilityService,
     private readonly locks: LockService,
+    private readonly cache: AvailabilityCache,
+    private readonly metrics: MetricsService,
   ) {}
 
   /**
@@ -73,6 +78,30 @@ export class BookingService {
    * event, not an error: the loop simply advances to the next candidate pair.
    */
   async book(request: BookingRequest): Promise<BookingOutcome> {
+    const startedAt = process.hrtime.bigint();
+    try {
+      const outcome = await this.execute(request);
+      // A replay returns an existing appointment; counting it would inflate the
+      // business metric with client retries rather than real bookings.
+      if (!outcome.replayed) {
+        this.metrics.bookingsConfirmed.inc({ dealership_id: request.dealershipId });
+      }
+      this.observeBooking(startedAt, outcome.replayed ? 'replayed' : 'confirmed');
+      return outcome;
+    } catch (err) {
+      const reason = err instanceof AppException ? err.reason : 'INTERNAL_ERROR';
+      this.metrics.bookingRejections.inc({ reason });
+      this.observeBooking(startedAt, 'rejected');
+      throw err;
+    }
+  }
+
+  private observeBooking(startedAt: bigint, outcome: string): void {
+    const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
+    this.metrics.bookingDuration.observe({ outcome }, seconds);
+  }
+
+  private async execute(request: BookingRequest): Promise<BookingOutcome> {
     if (request.idempotencyKey) {
       const replay = await this.findByIdempotencyKey(request.idempotencyKey);
       if (replay) {
@@ -130,11 +159,13 @@ export class BookingService {
       if (!held) {
         // Another request is mid-booking on this pair. Don't wait — try the next.
         contendedAttempts++;
+        this.metrics.lockContention.inc();
         continue;
       }
 
       try {
         const appointment = await this.insertConfirmed(request, window, candidate);
+        await this.cache.invalidate(request.dealershipId);
         this.logger.log(
           `confirmed ${appointment.id} tech=${candidate.technicianId} bay=${candidate.bayId} ` +
             `window=${window.start.toISOString()}/${window.end.toISOString()} ` +
@@ -149,6 +180,7 @@ export class BookingService {
           contendedAttempts++;
           const caughtBy =
             err instanceof RaceLostError ? 're-check' : (pgErrorInfo(err).constraint ?? 'constraint');
+          this.metrics.racesLost.inc({ caught_by: caughtBy });
           this.logger.warn(
             `lost race on tech=${candidate.technicianId} bay=${candidate.bayId} ` +
               `(caught by ${caughtBy}); trying next candidate`,
@@ -306,6 +338,10 @@ export class BookingService {
       where: { id },
       data: { status: 'CANCELLED', cancelledAt: new Date() },
     });
+
+    // The slot is bookable again the moment this row leaves the partial
+    // constraint, so any cached "no availability" answer is now wrong.
+    await this.cache.invalidate(cancelled.dealershipId);
 
     this.logger.log(
       `cancelled ${id}, freeing tech=${cancelled.technicianId} bay=${cancelled.bayId}`,

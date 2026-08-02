@@ -14,6 +14,11 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  AVAILABILITY_CACHE_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  AVAILABILITY_CACHE_TTL_MS: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   OTEL_SERVICE_NAME: z.string().default('service-scheduler'),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
