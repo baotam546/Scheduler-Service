@@ -105,12 +105,22 @@ removed, rather than passing for some incidental reason.
 
 ## API
 
-Full contract: [`openapi.yaml`](openapi.yaml).
+Interactive documentation is served by the running app:
+
+| URL | What |
+|---|---|
+| <http://localhost:3000/docs> | Swagger UI, with "Try it out" enabled |
+| <http://localhost:3000/openapi.yaml> | The raw contract, for client codegen |
+
+The spec is **read from [`openapi.yaml`](openapi.yaml) at startup, not generated from decorators**,
+so the checked-in file stays the single source of truth — it is the artifact the client layer is
+built against. If the file is absent the API still boots; only `/docs` disappears.
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness |
 | `GET` | `/metrics` | Prometheus exposition |
+| `GET` | `/docs` | Swagger UI |
 | `GET` | `/dealerships/{id}/service-types` | Catalog with durations and required skills |
 | `GET` | `/availability?dealershipId&serviceTypeId&start` | Free (technician, bay) pairs, best-first |
 | `POST` | `/appointments` | Book — `201`, or `200` on idempotent replay |

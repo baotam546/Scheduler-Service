@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 import { PinoLoggerService, rootLogger } from './common/logger';
+import { mountOpenApi } from './common/openapi';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -16,6 +17,7 @@ async function bootstrap() {
     bufferLogs: true,
   });
   app.useGlobalFilters(new HttpExceptionFilter());
+  mountOpenApi(app);
   app.enableShutdownHooks();
 
   const port = app.get(ConfigService).get<number>('PORT', 3000);
