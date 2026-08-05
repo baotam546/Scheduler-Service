@@ -40,6 +40,9 @@ services:
       # this file:  BOOKING_LOCKS_ENABLED=false docker compose up -d app
       BOOKING_LOCKS_ENABLED: ${BOOKING_LOCKS_ENABLED:-true}
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
+      # Browser origins allowed to call the API. Defaults to the Vite dev server
+      # that fe-schdule runs on; set to `*` or a deployed origin as needed.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - '3000:3000'

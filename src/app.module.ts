@@ -4,6 +4,7 @@ import { validateEnv } from './config/env';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './db/prisma.module';
 import { CatalogModule } from './catalog/catalog.module';
+import { CustomersModule } from './customers/customers.module';
 import { ResourcesModule } from './resources/resources.module';
 import { AvailabilityModule } from './availability/availability.module';
 import { BookingModule } from './booking/booking.module';
@@ -18,6 +19,7 @@ import { RequestIdMiddleware } from './common/request-id.middleware';
     PrismaModule,
     RedisModule,
     CatalogModule,
+    CustomersModule,
     ResourcesModule,
     AvailabilityModule,
     BookingModule,

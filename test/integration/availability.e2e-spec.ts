@@ -225,6 +225,26 @@ describe('GET /health and /metrics (integration)', () => {
     expect(res.body.status).toBe('ok');
   });
 
+  it('serves Swagger UI at /docs', async () => {
+    const res = await fetch(`${harness.baseUrl}/docs/`);
+    const html = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(html).toContain('swagger-ui');
+    expect(html).toContain('Unified Service Scheduler API');
+  });
+
+  it('serves the raw contract at /openapi.yaml for client codegen', async () => {
+    const res = await fetch(`${harness.baseUrl}/openapi.yaml`);
+    const body = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(body).toContain('openapi: 3.1.0');
+    // The served copy must be the repository contract, not a regenerated one.
+    expect(body).toContain('/appointments');
+    expect(body).toContain('NO_TECHNICIAN_AVAILABLE');
+  });
+
   it('exposes booking metrics in Prometheus format', async () => {
     await post(harness.baseUrl, '/appointments', northsideOilChange());
 

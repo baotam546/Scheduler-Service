@@ -19,5 +19,7 @@ COPY package.json ./
 COPY prisma ./prisma
 COPY scripts ./scripts
 COPY tsconfig.json ./
+# Served at /docs and /openapi.yaml — the runtime reads this file, it is not compiled in.
+COPY openapi.yaml ./
 EXPOSE 3000
 CMD ["node", "dist/main.js"]

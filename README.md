@@ -105,17 +105,48 @@ removed, rather than passing for some incidental reason.
 
 ## API
 
-Full contract: [`openapi.yaml`](openapi.yaml).
+Interactive documentation is served by the running app:
+
+| URL | What |
+|---|---|
+| <http://localhost:3000/docs> | Swagger UI, with "Try it out" enabled |
+| <http://localhost:3000/openapi.yaml> | The raw contract, for client codegen |
+
+The spec is **read from [`openapi.yaml`](openapi.yaml) at startup, not generated from decorators**,
+so the checked-in file stays the single source of truth — it is the artifact the client layer is
+built against. If the file is absent the API still boots; only `/docs` disappears.
 
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness |
 | `GET` | `/metrics` | Prometheus exposition |
+| `GET` | `/docs` | Swagger UI |
 | `GET` | `/dealerships/{id}/service-types` | Catalog with durations and required skills |
 | `GET` | `/availability?dealershipId&serviceTypeId&start` | Free (technician, bay) pairs, best-first |
 | `POST` | `/appointments` | Book — `201`, or `200` on idempotent replay |
+| `GET` | `/appointments?dealershipId&date&technicianId&bayId&customerId&status` | List — the read model behind the UI's boards |
 | `GET` | `/appointments/{id}` | Fetch |
 | `DELETE` | `/appointments/{id}` | Cancel, freeing the resources |
+
+Read-only reference data, used by the client layer to offer pickers instead of asking a human to
+type `v_maria_civic` — which turns several `404`/`422` rejection paths into cases the UI cannot
+reach. None of it participates in a booking:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/dealerships` | Every shop, with the hours a booking must fall inside |
+| `GET` | `/dealerships/{id}/technicians` | Roster, including inactive (flagged, not hidden) |
+| `GET` | `/dealerships/{id}/bays` | Bays, including inactive |
+| `GET` | `/customers` | Customer directory |
+| `GET` | `/customers/{id}/vehicles` | The vehicles a booking may legally reference |
+
+`GET /appointments` takes `date` as a **local business day** resolved against the dealership's
+timezone, so it requires `dealershipId` — a Chicago Monday and a UTC Monday start six hours apart,
+which is enough to move an early appointment onto the wrong board. `from`/`to` accept absolute
+instants for callers that already know the window they want. Rows carry the resolved names
+alongside the IDs so a board renders without a fetch per row, and `CANCELLED` rows are excluded
+unless `status` asks for them — they no longer hold a slot, so showing them would render freed
+capacity as busy.
 
 ```bash
 curl -X POST http://localhost:3000/appointments \
