@@ -1,0 +1,727 @@
+openapi: 3.1.0
+info:
+  title: Unified Service Scheduler API
+  version: 1.0.0
+  description: |
+    Dealership service-appointment booking.
+
+    A confirmed appointment reserves **both** a qualified technician and a service
+    bay for the entire service duration. Two confirmed appointments can never
+    overlap on the same technician or bay — this is enforced by PostgreSQL
+    `EXCLUDE USING gist` constraints, not by application logic alone, so the
+    guarantee holds under arbitrary concurrency.
+
+    This contract is the stub the client layer is built against.
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:3000
+    description: Local docker compose
+
+tags:
+  - name: Catalog
+    description: Service types offered by a dealership
+  - name: Directory
+    description: |
+      Read-only reference data — dealerships, their capacity, and customers.
+
+      Nothing here participates in a booking. It exists so a client can offer
+      pickers instead of asking a human to type `v_maria_civic`, which turns
+      several 404/422 rejection paths into cases the UI cannot reach.
+  - name: Availability
+    description: Which technician/bay pairs are free for a window
+  - name: Appointments
+    description: Creating, reading and cancelling appointments
+  - name: Operations
+    description: Health and metrics
+
+paths:
+  /health:
+    get:
+      tags: [Operations]
+      summary: Liveness and readiness probe
+      operationId: getHealth
+      responses:
+        '200':
+          description: The service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, uptimeSeconds]
+                properties:
+                  status: { type: string, const: ok }
+                  uptimeSeconds: { type: integer, minimum: 0 }
+
+  /metrics:
+    get:
+      tags: [Operations]
+      summary: Prometheus exposition endpoint
+      operationId: getMetrics
+      responses:
+        '200':
+          description: Metrics in Prometheus text format
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /dealerships:
+    get:
+      tags: [Directory]
+      summary: List every dealership
+      operationId: listDealerships
+      responses:
+        '200':
+          description: All dealerships, with the business hours a booking must fall inside
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dealerships]
+                properties:
+                  dealerships:
+                    type: array
+                    items: { $ref: '#/components/schemas/Dealership' }
+
+  /dealerships/{dealershipId}/technicians:
+    get:
+      tags: [Directory]
+      summary: List the technicians at a dealership
+      description: |
+        Includes inactive technicians, flagged rather than omitted. A roster that
+        silently drops people reads as missing data; the `active` flag lets a
+        board grey them out and explain why they take no work.
+      operationId: listTechnicians
+      parameters:
+        - name: dealershipId
+          in: path
+          required: true
+          schema: { type: string }
+          example: d_northside
+      responses:
+        '200':
+          description: The technician roster
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dealershipId, technicians]
+                properties:
+                  dealershipId: { type: string }
+                  technicians:
+                    type: array
+                    items: { $ref: '#/components/schemas/Technician' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /dealerships/{dealershipId}/bays:
+    get:
+      tags: [Directory]
+      summary: List the service bays at a dealership
+      description: Includes inactive bays, flagged rather than omitted — see the technician roster.
+      operationId: listBays
+      parameters:
+        - name: dealershipId
+          in: path
+          required: true
+          schema: { type: string }
+          example: d_northside
+      responses:
+        '200':
+          description: The bays
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dealershipId, bays]
+                properties:
+                  dealershipId: { type: string }
+                  bays:
+                    type: array
+                    items: { $ref: '#/components/schemas/Bay' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /customers:
+    get:
+      tags: [Directory]
+      summary: List customers
+      operationId: listCustomers
+      responses:
+        '200':
+          description: All customers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [customers]
+                properties:
+                  customers:
+                    type: array
+                    items: { $ref: '#/components/schemas/Customer' }
+
+  /customers/{customerId}:
+    get:
+      tags: [Directory]
+      summary: Fetch one customer
+      operationId: getCustomer
+      parameters:
+        - name: customerId
+          in: path
+          required: true
+          schema: { type: string }
+          example: c_maria
+      responses:
+        '200':
+          description: The customer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /customers/{customerId}/vehicles:
+    get:
+      tags: [Directory]
+      summary: List a customer's vehicles
+      description: |
+        The set a booking may legally reference for this customer. Choosing from
+        it is what makes `VEHICLE_NOT_OWNED_BY_CUSTOMER` unreachable rather than
+        merely handled.
+      operationId: listVehicles
+      parameters:
+        - name: customerId
+          in: path
+          required: true
+          schema: { type: string }
+          example: c_maria
+      responses:
+        '200':
+          description: The customer's vehicles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [customerId, vehicles]
+                properties:
+                  customerId: { type: string }
+                  vehicles:
+                    type: array
+                    items: { $ref: '#/components/schemas/Vehicle' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /dealerships/{dealershipId}/service-types:
+    get:
+      tags: [Catalog]
+      summary: List the services a dealership offers
+      description: |
+        Durations come from here, never from the booking request — a client
+        cannot widen or shrink the window an appointment occupies.
+      operationId: listServiceTypes
+      parameters:
+        - name: dealershipId
+          in: path
+          required: true
+          schema: { type: string }
+          example: d_northside
+      responses:
+        '200':
+          description: The dealership catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dealershipId, serviceTypes]
+                properties:
+                  dealershipId: { type: string }
+                  serviceTypes:
+                    type: array
+                    items: { $ref: '#/components/schemas/ServiceType' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /availability:
+    get:
+      tags: [Availability]
+      summary: Find technician/bay pairs free for the full service duration
+      description: |
+        Returns `200` with `available: false` when nobody is free — that is a
+        successful answer to the question asked, and `reason` tells the client
+        whether to suggest another time or another day.
+
+        The result is **advisory**. Another request may confirm one of these
+        pairs a millisecond later; booking re-validates inside its transaction.
+      operationId: getAvailability
+      parameters:
+        - name: dealershipId
+          in: query
+          required: true
+          schema: { type: string }
+          example: d_northside
+        - name: serviceTypeId
+          in: query
+          required: true
+          schema: { type: string }
+          example: st_oil
+        - name: start
+          in: query
+          required: true
+          description: Desired start as an ISO-8601 instant with offset
+          schema: { type: string, format: date-time }
+          example: '2025-02-03T15:00:00Z'
+      responses:
+        '200':
+          description: Availability answer, whether or not anyone is free
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AvailabilityResponse' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /appointments:
+    get:
+      tags: [Appointments]
+      summary: List appointments, narrowed by shop, day, technician, bay or customer
+      description: |
+        The read model behind every board: a technician's day, a shop's queue, a
+        customer's history. All filters are optional and combine with AND.
+
+        `date` is a **local business day**, resolved against the dealership's
+        timezone, so it requires `dealershipId` — a Chicago Monday and a UTC
+        Monday start six hours apart, which is enough to move an early
+        appointment onto the wrong board. Use `from`/`to` when the caller already
+        knows the absolute instants it wants.
+
+        Each row carries the resolved names alongside the IDs, so a client can
+        render a board without a fetch per row.
+      operationId: listAppointments
+      parameters:
+        - name: dealershipId
+          in: query
+          schema: { type: string }
+          example: d_northside
+        - name: technicianId
+          in: query
+          schema: { type: string }
+          example: t_alice
+        - name: bayId
+          in: query
+          schema: { type: string }
+        - name: customerId
+          in: query
+          schema: { type: string }
+          example: c_maria
+        - name: status
+          in: query
+          description: |
+            Defaults to `CONFIRMED`. Cancelled rows no longer hold their slot, so
+            including them by default would render freed capacity as busy.
+          schema:
+            type: string
+            enum: [CONFIRMED, CANCELLED, ALL]
+            default: CONFIRMED
+        - name: date
+          in: query
+          description: One local business day at `dealershipId`, `YYYY-MM-DD`. Requires `dealershipId`.
+          schema: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$' }
+          example: '2025-02-03'
+        - name: from
+          in: query
+          description: Inclusive lower bound on the appointment start
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Exclusive upper bound on the appointment start
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+      responses:
+        '200':
+          description: Matching appointments, earliest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, appointments]
+                properties:
+                  count: { type: integer, minimum: 0 }
+                  appointments:
+                    type: array
+                    items: { $ref: '#/components/schemas/AppointmentDetail' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    post:
+      tags: [Appointments]
+      summary: Book a confirmed appointment
+      description: |
+        Validates the request, resolves the window from the service duration,
+        finds a free (technician, bay) pair, and inserts a confirmed appointment
+        inside a transaction guarded by the exclusion constraints.
+
+        Supply an `Idempotency-Key` header to make client retries safe: a repeat
+        of a key that already produced an appointment returns that original
+        appointment with `200` and `Idempotent-Replay: true`, rather than
+        creating a second one.
+      operationId: createAppointment
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Client-generated key making a retry of this request safe
+          schema: { type: string, maxLength: 200 }
+          example: order-4471
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAppointmentRequest' }
+      responses:
+        '201':
+          description: A new appointment was confirmed
+          headers:
+            Idempotent-Replay:
+              description: Always `false` on this status
+              schema: { type: string, const: 'false' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+        '200':
+          description: |
+            A retry of a previously successful request carrying the same
+            `Idempotency-Key`. No new appointment was created.
+          headers:
+            Idempotent-Replay:
+              schema: { type: string, const: 'true' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            No technician or bay is free for the full window, or every candidate
+            pair was taken by a concurrent booking.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                noTechnician:
+                  value:
+                    statusCode: 409
+                    reason: NO_TECHNICIAN_AVAILABLE
+                    message: No qualified technician is free for the full service duration
+                    path: /appointments
+                lostRace:
+                  value:
+                    statusCode: 409
+                    reason: SLOT_TAKEN
+                    message: Every available technician and bay for this window was taken by a concurrent booking
+                    details: { contendedAttempts: 3 }
+                    path: /appointments
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /appointments/{appointmentId}:
+    get:
+      tags: [Appointments]
+      summary: Fetch an appointment
+      operationId: getAppointment
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The appointment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppointmentDetail' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      tags: [Appointments]
+      summary: Cancel an appointment, freeing its technician and bay
+      description: |
+        Flips the status to `CANCELLED`, which drops the row out of the partial
+        exclusion constraints and makes the slot immediately bookable again. The
+        row is retained for audit rather than deleted. Idempotent.
+      operationId: cancelAppointment
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The appointment is cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [appointmentId, status]
+                properties:
+                  appointmentId: { type: string }
+                  status: { type: string, const: CANCELLED }
+                  cancelledAt: { type: [string, 'null'], format: date-time }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            statusCode: 400
+            reason: VALIDATION_FAILED
+            message: Request failed validation
+            details:
+              - path: desiredStart
+                message: Invalid datetime
+            path: /appointments
+    NotFound:
+      description: A referenced entity does not exist
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            statusCode: 404
+            reason: CUSTOMER_NOT_FOUND
+            message: Customer 'c_ghost' not found
+            path: /appointments
+    Unprocessable:
+      description: |
+        The request is well-formed but semantically inadmissible — the vehicle
+        belongs to a different customer, the window falls outside the
+        dealership's business hours, or the service type belongs to another
+        dealership.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            statusCode: 422
+            reason: OUTSIDE_BUSINESS_HOURS
+            message: 'Requested window falls outside Northside Motors business hours (08:00–18:00 America/Chicago): ENDS_AFTER_CLOSING'
+            details: { violation: ENDS_AFTER_CLOSING }
+            path: /appointments
+
+  schemas:
+    ReasonCode:
+      type: string
+      description: |
+        Machine-readable rejection reason. Clients and DMS integrations branch on
+        this rather than parsing prose.
+      enum:
+        - VALIDATION_FAILED
+        - BAD_REQUEST
+        - NOT_FOUND
+        - INTERNAL_ERROR
+        - CUSTOMER_NOT_FOUND
+        - VEHICLE_NOT_FOUND
+        - DEALERSHIP_NOT_FOUND
+        - SERVICE_TYPE_NOT_FOUND
+        - APPOINTMENT_NOT_FOUND
+        - NO_TECHNICIAN_AVAILABLE
+        - NO_BAY_AVAILABLE
+        - SLOT_TAKEN
+        - VEHICLE_NOT_OWNED_BY_CUSTOMER
+        - OUTSIDE_BUSINESS_HOURS
+        - SERVICE_TYPE_WRONG_DEALERSHIP
+
+    Error:
+      type: object
+      required: [statusCode, reason, message]
+      properties:
+        statusCode: { type: integer }
+        reason: { $ref: '#/components/schemas/ReasonCode' }
+        message: { type: string }
+        details:
+          description: Reason-specific context, e.g. field errors or the hours violation
+        path: { type: string }
+
+    Dealership:
+      type: object
+      required: [id, name, timezone, openTime, closeTime]
+      properties:
+        id: { type: string, examples: [d_northside] }
+        name: { type: string, examples: [Northside Motors] }
+        timezone:
+          type: string
+          description: IANA zone. Opening hours below are wall-clock times in it.
+          examples: [America/Chicago]
+        openTime: { type: string, examples: ['08:00'] }
+        closeTime: { type: string, examples: ['18:00'] }
+
+    Technician:
+      type: object
+      required: [id, name, skills, active]
+      properties:
+        id: { type: string, examples: [t_alice] }
+        name: { type: string, examples: [Alice Nguyen] }
+        skills:
+          type: array
+          items: { type: string }
+          description: A service type's `requiredSkill` must appear here for this technician to be a candidate.
+          examples: [[oil_change, brakes]]
+        active:
+          type: boolean
+          description: Inactive technicians are listed but never scheduled.
+
+    Bay:
+      type: object
+      required: [id, name, active]
+      properties:
+        id: { type: string, examples: [b_north_1] }
+        name: { type: string, examples: [Bay 1] }
+        active: { type: boolean }
+
+    Customer:
+      type: object
+      required: [id, name, email]
+      properties:
+        id: { type: string, examples: [c_maria] }
+        name: { type: string, examples: [Maria Silva] }
+        email: { type: string, format: email }
+        phone: { type: [string, 'null'] }
+
+    Vehicle:
+      type: object
+      required: [id, vin, make, model, year]
+      properties:
+        id: { type: string, examples: [v_maria_civic] }
+        vin: { type: string }
+        make: { type: string, examples: [Honda] }
+        model: { type: string, examples: [Civic] }
+        year: { type: integer }
+
+    ServiceType:
+      type: object
+      required: [id, name, durationMinutes, requiredSkill]
+      properties:
+        id: { type: string, examples: [st_oil] }
+        name: { type: string, examples: [Oil Change] }
+        durationMinutes: { type: integer, minimum: 1, examples: [30] }
+        requiredSkill: { type: string, examples: [oil_change] }
+
+    Window:
+      type: object
+      description: Half-open interval `[start, end)` — an appointment ending at 09:30 does not conflict with one starting at 09:30.
+      required: [start, end]
+      properties:
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+
+    Candidate:
+      type: object
+      required: [technicianId, technicianName, bayId, bayName, score]
+      properties:
+        technicianId: { type: string }
+        technicianName: { type: string }
+        bayId: { type: string }
+        bayName: { type: string }
+        score:
+          type: integer
+          description: |
+            Higher is preferred. Pairs adjacent to existing work score higher so
+            the shop packs bookings together rather than fragmenting free time.
+
+    AvailabilityResponse:
+      type: object
+      required: [dealershipId, serviceTypeId, window, available, candidateCount, candidates]
+      properties:
+        dealershipId: { type: string }
+        serviceTypeId: { type: string }
+        window:
+          allOf:
+            - $ref: '#/components/schemas/Window'
+            - type: object
+              properties:
+                durationMinutes: { type: integer }
+        available: { type: boolean }
+        reason:
+          oneOf:
+            - $ref: '#/components/schemas/ReasonCode'
+            - type: 'null'
+          description: Why the list is empty; null when candidates were found
+        candidateCount: { type: integer, minimum: 0 }
+        candidates:
+          type: array
+          items: { $ref: '#/components/schemas/Candidate' }
+
+    CreateAppointmentRequest:
+      type: object
+      required: [customerId, vehicleId, dealershipId, serviceTypeId, desiredStart]
+      properties:
+        customerId: { type: string, examples: [c_maria] }
+        vehicleId:
+          type: string
+          description: Must belong to `customerId`, else 422
+          examples: [v_maria_civic]
+        dealershipId: { type: string, examples: [d_northside] }
+        serviceTypeId:
+          type: string
+          description: Must be offered by `dealershipId`, else 422
+          examples: [st_oil]
+        desiredStart:
+          type: string
+          format: date-time
+          description: |
+            ISO-8601 instant. The end is derived as `desiredStart + duration` from
+            the service type; the whole window must fall inside one local
+            business day at the dealership.
+          examples: ['2025-02-03T15:00:00Z']
+
+    Appointment:
+      type: object
+      required:
+        [appointmentId, status, customerId, vehicleId, dealershipId, serviceTypeId, technicianId, bayId, window]
+      properties:
+        appointmentId: { type: string }
+        status: { type: string, enum: [CONFIRMED, CANCELLED] }
+        customerId: { type: string }
+        vehicleId: { type: string }
+        dealershipId: { type: string }
+        serviceTypeId: { type: string }
+        technicianId: { type: string }
+        bayId: { type: string }
+        window: { $ref: '#/components/schemas/Window' }
+
+    AppointmentDetail:
+      description: |
+        An appointment with every reference resolved to the name a person reads.
+        IDs are kept alongside the names because a board groups and filters by ID
+        while only ever displaying the name — dropping either half would push a
+        lookup back onto the client.
+      allOf:
+        - $ref: '#/components/schemas/Appointment'
+        - type: object
+          properties:
+            customerName: { type: string, examples: [Maria Silva] }
+            vehicle: { $ref: '#/components/schemas/Vehicle' }
+            dealershipName: { type: string, examples: [Northside Motors] }
+            timezone:
+              type: string
+              description: The dealership's zone — the one this window should be *displayed* in.
+              examples: [America/Chicago]
+            serviceTypeName: { type: string, examples: [Oil Change] }
+            durationMinutes: { type: integer, examples: [30] }
+            technicianName: { type: string, examples: [Alice Nguyen] }
+            bayName: { type: string, examples: [Bay 1] }
+            createdAt: { type: string, format: date-time }
+            cancelledAt: { type: [string, 'null'], format: date-time }

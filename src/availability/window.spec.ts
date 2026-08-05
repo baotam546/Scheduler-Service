@@ -2,6 +2,7 @@ import {
   checkBusinessHours,
   computeWindow,
   isSameLocalDay,
+  localDayRange,
   localParts,
   minutesFromLocalMidnight,
   overlaps,
@@ -192,5 +193,57 @@ describe('overlaps', () => {
         at('2025-02-01T11:00:00Z', '2025-02-01T11:30:00Z'),
       ),
     ).toBe(false);
+  });
+});
+
+describe('localDayRange', () => {
+  it('brackets a winter day in Chicago (UTC-6)', () => {
+    const day = localDayRange('2025-02-03', 'America/Chicago');
+    expect(day.start.toISOString()).toBe('2025-02-03T06:00:00.000Z');
+    expect(day.end.toISOString()).toBe('2025-02-04T06:00:00.000Z');
+  });
+
+  it('brackets a summer day in Chicago (UTC-5, DST in effect)', () => {
+    const day = localDayRange('2025-07-03', 'America/Chicago');
+    expect(day.start.toISOString()).toBe('2025-07-03T05:00:00.000Z');
+    expect(day.end.toISOString()).toBe('2025-07-04T05:00:00.000Z');
+  });
+
+  it('is 23 hours long on the spring-forward day', () => {
+    // The day the clocks jump 02:00 -> 03:00 loses an hour; a naive start + 24h
+    // would spill an hour of the next morning onto this day's board.
+    const day = localDayRange('2025-03-09', 'America/Chicago');
+    expect(day.end.getTime() - day.start.getTime()).toBe(23 * 60 * 60 * 1000);
+  });
+
+  it('is 25 hours long on the fall-back day', () => {
+    const day = localDayRange('2025-11-02', 'America/Chicago');
+    expect(day.end.getTime() - day.start.getTime()).toBe(25 * 60 * 60 * 1000);
+  });
+
+  it('rolls over the end of a month', () => {
+    const day = localDayRange('2025-01-31', 'America/Chicago');
+    expect(day.end.toISOString()).toBe('2025-02-01T06:00:00.000Z');
+  });
+
+  it('rolls over the end of a year', () => {
+    const day = localDayRange('2025-12-31', 'UTC');
+    expect(day.start.toISOString()).toBe('2025-12-31T00:00:00.000Z');
+    expect(day.end.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it('handles a zone ahead of UTC', () => {
+    const day = localDayRange('2025-02-03', 'Asia/Tokyo');
+    expect(day.start.toISOString()).toBe('2025-02-02T15:00:00.000Z');
+    expect(day.end.toISOString()).toBe('2025-02-03T15:00:00.000Z');
+  });
+
+  it('handles a half-hour offset zone', () => {
+    const day = localDayRange('2025-02-03', 'Asia/Kolkata');
+    expect(day.start.toISOString()).toBe('2025-02-02T18:30:00.000Z');
+  });
+
+  it('rejects a malformed date', () => {
+    expect(() => localDayRange('03/02/2025', 'America/Chicago')).toThrow(/expected YYYY-MM-DD/);
   });
 });

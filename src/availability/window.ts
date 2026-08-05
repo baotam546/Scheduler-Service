@@ -137,3 +137,64 @@ export function checkBusinessHours(window: TimeWindow, hours: BusinessHours): Ho
 export function overlaps(a: TimeWindow, b: TimeWindow): boolean {
   return a.start.getTime() < b.end.getTime() && a.end.getTime() > b.start.getTime();
 }
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * How far the zone is ahead of UTC at this instant, in milliseconds.
+ *
+ * Derived from the tz database via Intl rather than stored, so DST is correct
+ * without a date library. `localParts` is minute-granular, so the instant is
+ * truncated to the same precision before differencing — otherwise the seconds
+ * component would leak into the offset.
+ */
+function zoneOffsetMs(instant: Date, timeZone: string): number {
+  const parts = localParts(instant, timeZone);
+  const asIfUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+  return asIfUtc - Math.floor(instant.getTime() / 60_000) * 60_000;
+}
+
+/**
+ * The absolute instant at which a local wall-clock midnight occurs.
+ *
+ * Resolved twice: the offset that applies *at* the answer can differ from the
+ * offset at the initial guess when the day sits on a DST boundary, so the first
+ * correction is used only to find the right side of the transition.
+ */
+function localMidnight(year: number, month: number, day: number, timeZone: string): Date {
+  const wallClock = Date.UTC(year, month - 1, day, 0, 0);
+  const firstPass = new Date(wallClock - zoneOffsetMs(new Date(wallClock), timeZone));
+  return new Date(wallClock - zoneOffsetMs(firstPass, timeZone));
+}
+
+/**
+ * The absolute instants bounding one local calendar day: `[00:00, next 00:00)`.
+ *
+ * Callers filter appointments by "the day a dealership is working", which is a
+ * local-wall-clock notion — a UTC day would cut a Chicago afternoon in half.
+ * The end is computed from the *next* local midnight rather than start + 24h,
+ * so DST days that are 23 or 25 hours long still cover exactly one business day.
+ */
+export function localDayRange(isoDate: string, timeZone: string): TimeWindow {
+  const match = ISO_DATE.exec(isoDate);
+  if (!match) {
+    throw new Error(`Invalid date '${isoDate}', expected YYYY-MM-DD`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  // Date.UTC normalises day overflow, so the 31st of a 31-day month rolls into
+  // the 1st of the next without any month-length table here.
+  const nextDay = new Date(Date.UTC(year, month - 1, day + 1));
+
+  return {
+    start: localMidnight(year, month, day, timeZone),
+    end: localMidnight(
+      nextDay.getUTCFullYear(),
+      nextDay.getUTCMonth() + 1,
+      nextDay.getUTCDate(),
+      timeZone,
+    ),
+  };
+}

@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
 import { AppModule } from '../src/app.module';
 import { HttpExceptionFilter } from '../src/common/http-exception.filter';
+import { mountOpenApi } from '../src/common/openapi';
 
 export interface TestHarness {
   app: INestApplication;
@@ -33,6 +34,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<T
 
   const app = moduleRef.createNestApplication({ logger: false });
   app.useGlobalFilters(new HttpExceptionFilter());
+  mountOpenApi(app);
   await app.init();
   await app.listen(0);
 
