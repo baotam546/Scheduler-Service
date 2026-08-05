@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Appointment, Prisma } from '@prisma/client';
+import { Appointment, AppointmentStatus, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService, isOverlapViolation, pgErrorInfo } from '../db/prisma.service';
 import { AvailabilityService } from '../availability/availability.service';
@@ -30,6 +30,34 @@ export interface BookingOutcome {
 }
 
 const UNIQUE_VIOLATION = '23505';
+
+/** Caps an unfiltered list request; a single shop-day is far below this. */
+const DEFAULT_LIST_LIMIT = 500;
+
+export interface AppointmentFilter {
+  dealershipId?: string;
+  technicianId?: string;
+  bayId?: string;
+  customerId?: string;
+  status?: AppointmentStatus;
+  /** Inclusive lower bound on `startAt`. */
+  from?: Date;
+  /** Exclusive upper bound on `startAt`. */
+  to?: Date;
+  limit?: number;
+}
+
+/** An appointment with every reference resolved, for listing views. */
+export type AppointmentWithRelations = Prisma.AppointmentGetPayload<{
+  include: {
+    customer: true;
+    vehicle: true;
+    dealership: true;
+    serviceType: true;
+    technician: true;
+    bay: true;
+  };
+}>;
 
 /**
  * Raised by the in-transaction re-check when the pair was taken after the
@@ -300,7 +328,7 @@ export class BookingService {
     }
   }
 
-  async findById(id: string): Promise<Appointment> {
+  async findById(id: string): Promise<AppointmentWithRelations> {
     const appointment = await this.prisma.appointment.findUnique({
       where: { id },
       include: {
@@ -316,6 +344,54 @@ export class BookingService {
       throw new NotFoundError(ReasonCode.APPOINTMENT_NOT_FOUND, `Appointment '${id}' not found`);
     }
     return appointment;
+  }
+
+  /**
+   * The scheduling board's read model: appointments narrowed by shop, day,
+   * technician, bay or customer.
+   *
+   * Relations are joined here rather than left to the caller because every view
+   * that lists appointments needs the human-readable names — a queue showing
+   * `t_alice` and `v_maria_civic` is unusable. One query with includes beats the
+   * client issuing a fetch per row.
+   *
+   * `CANCELLED` rows are excluded unless asked for. They are retained for audit
+   * and no longer hold their slot, so surfacing them by default would make a
+   * freed bay look occupied.
+   */
+  async list(filter: AppointmentFilter): Promise<AppointmentWithRelations[]> {
+    const where: Prisma.AppointmentWhereInput = {
+      ...(filter.dealershipId ? { dealershipId: filter.dealershipId } : {}),
+      ...(filter.technicianId ? { technicianId: filter.technicianId } : {}),
+      ...(filter.bayId ? { bayId: filter.bayId } : {}),
+      ...(filter.customerId ? { customerId: filter.customerId } : {}),
+      ...(filter.status ? { status: filter.status } : {}),
+    };
+
+    // Half-open [from, to) to match the windows themselves: an appointment that
+    // ends exactly at midnight belongs to the day that is closing, not the next.
+    // An appointment counts as "on" the day it starts, which is total here
+    // because business-hours validation forbids a window spanning two days.
+    if (filter.from || filter.to) {
+      where.startAt = {
+        ...(filter.from ? { gte: filter.from } : {}),
+        ...(filter.to ? { lt: filter.to } : {}),
+      };
+    }
+
+    return this.prisma.appointment.findMany({
+      where,
+      include: {
+        customer: true,
+        vehicle: true,
+        dealership: true,
+        serviceType: true,
+        technician: true,
+        bay: true,
+      },
+      orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+      take: filter.limit ?? DEFAULT_LIST_LIMIT,
+    });
   }
 
   /**

@@ -19,6 +19,13 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   AVAILABILITY_CACHE_TTL_MS: z.coerce.number().int().positive().default(3000),
+  /**
+   * Comma-separated browser origins allowed to call the API, or `*` for any.
+   *
+   * Defaults to the Vite dev server rather than `*` so the permissive setting is
+   * something a deployment opts into explicitly.
+   */
+  CORS_ORIGINS: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   OTEL_SERVICE_NAME: z.string().default('service-scheduler'),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),

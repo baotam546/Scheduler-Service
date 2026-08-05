@@ -38,4 +38,34 @@ export class ResourcesService {
       orderBy: { id: 'asc' },
     });
   }
+
+  /**
+   * Every dealership, for client-facing pickers.
+   *
+   * The three list methods below are read-only projections for the UI and are
+   * deliberately kept apart from the `find*` methods above: those filter for
+   * *bookability* (active, qualified) and feed the booking path, whereas these
+   * describe the shop as it is. A schedule board has to render Bay 3 greyed out
+   * as "under maintenance" — hiding inactive rows would make the missing column
+   * look like a rendering bug.
+   */
+  listDealerships(): Promise<Dealership[]> {
+    return this.prisma.dealership.findMany({ orderBy: { name: 'asc' } });
+  }
+
+  async listTechnicians(dealershipId: string): Promise<Technician[]> {
+    await this.getDealershipOrThrow(dealershipId);
+    return this.prisma.technician.findMany({
+      where: { dealershipId },
+      orderBy: [{ active: 'desc' }, { name: 'asc' }],
+    });
+  }
+
+  async listBays(dealershipId: string): Promise<ServiceBay[]> {
+    await this.getDealershipOrThrow(dealershipId);
+    return this.prisma.serviceBay.findMany({
+      where: { dealershipId },
+      orderBy: [{ active: 'desc' }, { name: 'asc' }],
+    });
+  }
 }
